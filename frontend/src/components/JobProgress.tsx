@@ -12,6 +12,16 @@ export default function JobProgress({ job }: Props) {
   const isActive = job.status === 'running' || job.status === 'pending'
   // Show indeterminate animation when there's no measurable progress yet
   const isIndeterminate = isActive && pct === 0
+  const measurementStatus = {
+    pending: 'Waiting to process contours and measurements',
+    running: 'Processing contours and measurements',
+    completed: 'Measurement complete',
+    failed: 'Measurement failed',
+  }
+  const organismProgress = isActive ? job.message.match(/\d+\/\d+/)?.[0] : null
+  const message = job.type === 'contours' || job.type === 'batch_measure'
+    ? `${measurementStatus[job.status]}${organismProgress ? ` · ${organismProgress}` : ''}`
+    : job.message
 
   return (
     <div className="bg-white border rounded-lg p-4 space-y-3">
@@ -34,8 +44,8 @@ export default function JobProgress({ job }: Props) {
           {job.status}
         </span>
 
-        {job.message && (
-          <span className="text-sm text-gray-500 truncate">{job.message}</span>
+        {message && (
+          <span className="text-sm text-gray-500 truncate">{message}</span>
         )}
 
         {isActive && !isIndeterminate && (

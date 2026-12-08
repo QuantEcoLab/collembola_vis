@@ -59,7 +59,7 @@ async function request<T>(path: string, options?: RequestInit, timeoutMs?: numbe
       throw new Error(`${detail || res.statusText} (HTTP ${res.status}, ${path})`)
     }
     if (timeoutMs && !res.headers.get('content-type')?.includes('application/json')) {
-      throw new Error(`${path} vratio je HTTP ${res.status}, ali ne JSON. Provjerite backend/API putanju.`)
+      throw new Error(`${path} returned HTTP ${res.status} without JSON. Check the backend/API path.`)
     }
     // The deadline includes reading/parsing the body, not just receiving response headers.
     return await res.json()
@@ -68,7 +68,7 @@ async function request<T>(path: string, options?: RequestInit, timeoutMs?: numbe
     if (!timeoutMs) return await perform()
     const deadline = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => {
-        reject(new Error(`Zahtjev ${path} nije dovršen unutar ${timeoutMs / 1000} s. Provjerite vezu s poslužiteljem i pokušajte ponovno.`))
+        reject(new Error(`Request ${path} did not complete within ${timeoutMs / 1000} s. Check the server connection and try again.`))
         controller?.abort()
       }, timeoutMs)
     })
@@ -88,7 +88,7 @@ export async function getContourOverview(jobId: string, signal?: AbortSignal): P
   if (response.status === 401) handle401()
   if (!response.ok) {
     const error = await response.json().catch(() => ({}))
-    throw new Error(error.detail || `Prikaz kontura nije dostupan (HTTP ${response.status}).`)
+    throw new Error(error.detail || `Contour preview unavailable (HTTP ${response.status}).`)
   }
   return response.blob()
 }
@@ -197,6 +197,19 @@ export const runContours = (req: ContourRequest) =>
 // Jobs
 export const listJobs = () => request<Job[]>('/api/jobs')
 export const getJob = (id: string) => request<Job>(`/api/jobs/${id}`)
+
+/** User exports use one-based presentation IDs; saved/internal rows are unchanged. */
+export async function downloadMeasurementExport(jobId: string, format: 'csv' | 'excel', filename: string) {
+  const response = await fetch(`${BASE}/api/contours/export/${jobId}?format=${format}`, { headers: authHeaders() })
+  if (response.status === 401) handle401()
+  if (!response.ok) throw new Error(`Measurement export unavailable (HTTP ${response.status}).`)
+  const url = URL.createObjectURL(await response.blob())
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
 
 // Full image URL (original file as uploaded / symlinked)
 export const imageUrl = (imageId: string, filename: string) =>

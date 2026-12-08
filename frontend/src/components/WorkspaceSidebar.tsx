@@ -1,10 +1,9 @@
-import { Settings2, RefreshCw, Table2, CheckCircle2, ImagePlus, Ruler, X } from 'lucide-react'
+import { Settings2, RefreshCw, CheckCircle2, ImagePlus, Ruler, X } from 'lucide-react'
 import JobProgress from './JobProgress'
 import type { Job } from '../api/types'
-import type { VolumeSummary as Summary } from '../api/types'
+import type { FinalMaskVolumeSummary } from '../utils/volumeSummary'
 import ExperimentalContourAction from './ExperimentalContourAction'
 import VolumeSummary from './VolumeSummary'
-import type { ReactNode } from 'react'
 
 const CALIBRATION_PRESETS = [
   { label: '8.57 μm/px (default)', value: 8.57 },
@@ -46,18 +45,14 @@ interface Props {
   measureError: string | null
   onRunMeasurement: () => void
   csvDataLength: number
-  onViewResults: () => void
 
   // Reset
   onReset: () => void
   contourBusy: boolean
   contourJob: Job | null
   contourError: string | null
-  contourCalibration: number | null
   onRunContours: () => void
-  volumeSummary: Summary | null
-  contourCount: number
-  detectorDatasetAction?: ReactNode
+  volumeSummary: FinalMaskVolumeSummary | null
 }
 
 export function WorkspaceSidebar({
@@ -85,10 +80,8 @@ export function WorkspaceSidebar({
   measureError,
   onRunMeasurement,
   csvDataLength,
-  onViewResults,
   onReset,
-  contourBusy, contourJob, contourError, contourCalibration, onRunContours, volumeSummary, contourCount,
-  detectorDatasetAction,
+  contourBusy, contourJob, contourError, onRunContours, volumeSummary,
 }: Props) {
   const statusDots = [
     { label: 'Calibrated', done: calibrated },
@@ -133,11 +126,11 @@ export function WorkspaceSidebar({
       <div className="flex-1 min-h-0 overflow-y-auto">
 
         {/* ── Scale ───────────────────────────────────────────── */}
-        <div className="px-4 py-4 border-b">
+        <div className="px-4 py-3 border-b">
           <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Scale (µm/px)</p>
           <input
             type="number"
-            aria-label="Kalibracija (µm/px)"
+            aria-label="Calibration (µm/px)"
             value={umPerPixel}
             onChange={(e) => setUmPerPixel(parseFloat(e.target.value))}
             className="w-full px-2.5 py-1.5 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:border-transparent"
@@ -177,8 +170,8 @@ export function WorkspaceSidebar({
         </div>
 
         {/* ── Detection ───────────────────────────────────────── */}
-        <div className="px-4 py-4 border-b space-y-2">
-          <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Detection</p>
+        <div className="px-4 py-3 border-b space-y-2">
+          <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Detection</p>
 
           {detectionDone && (
             <div className="flex items-center gap-1.5 text-xs text-green-700 bg-green-50 border border-green-200 rounded-lg px-3 py-2">
@@ -217,11 +210,11 @@ export function WorkspaceSidebar({
         </div>
 
         {/* ── Measurement ─────────────────────────────────────── */}
-        {detectionDone && (
-          <div className="px-4 py-4 space-y-2">
-            <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Measurement</p>
+        {(detectionDone || measurementDone) && (
+          <div className="px-4 py-3 space-y-2">
+            <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Measurement</p>
 
-            <p className="text-xs text-teal-800">Zakrivljena središnja linija · lokalni okomiti presjeci · volumen Σ π(wᵢ/2)²Δlᵢ</p>
+            <p className="text-xs text-teal-800">Curved centerline with integrated local widths.</p>
 
             <button
               onClick={onRunMeasurement}
@@ -235,15 +228,15 @@ export function WorkspaceSidebar({
               {measureJob?.status === 'running'
                 ? 'Running…'
                 : measurementDone
-                 ? 'Ponovi mjerenje'
-                 : 'Izmjeri duljinu i volumen'}
+                 ? 'Re-run Measurement'
+                  : 'Measure Length and Volume'}
             </button>
 
             {measureJob && !measurementDone && <JobProgress job={measureJob} />}
 
             {measurementDone && (
               <div className="space-y-2">
-                <div className="bg-green-50 border border-green-200 rounded-lg p-3 flex items-start gap-2">
+                <div className="bg-green-50 border border-green-200 rounded-lg px-3 py-2 flex items-start gap-2">
                   <CheckCircle2 size={15} className="text-green-600 shrink-0 mt-0.5" />
                   <div>
                     <p className="text-xs font-medium text-green-800">Measurement complete</p>
@@ -252,21 +245,13 @@ export function WorkspaceSidebar({
                     )}
                   </div>
                 </div>
-                <button
-                  onClick={onViewResults}
-                  className="w-full px-4 py-2 border border-blue-300 text-blue-700 rounded-lg hover:bg-blue-50 font-medium transition-colors text-sm flex items-center justify-center gap-2"
-                >
-                  <Table2 size={14} />
-                  View Results
-                </button>
               </div>
             )}
 
             {measureError && <p className="text-xs text-red-600">{measureError}</p>}
           </div>
         )}
-        {detectorDatasetAction}
-        {volumeSummary && <div className="px-4 pb-4"><VolumeSummary summary={volumeSummary} count={contourCount} calibration={contourCalibration} /></div>}
+        {volumeSummary && <div className="px-4 pb-3"><VolumeSummary summary={volumeSummary} /></div>}
       </div>
 
       {/* Reset at bottom */}
@@ -280,7 +265,7 @@ export function WorkspaceSidebar({
         </button>
       </div>
       <ExperimentalContourAction busy={contourBusy} job={contourJob} error={contourError}
-        calibration={contourCalibration} onRun={onRunContours} />
+        onRun={onRunContours} />
     </div>
   )
 }

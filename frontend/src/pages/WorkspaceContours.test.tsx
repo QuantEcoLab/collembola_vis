@@ -11,7 +11,7 @@ import { CENTERLINE_METHOD } from '../api/types'
 import * as api from '../api/client'
 
 vi.mock('../api/client', () => ({
-  runContours: vi.fn(), getJob: vi.fn(), getCalibration: vi.fn(), getProject: vi.fn(), getImage: vi.fn(),
+  runContours: vi.fn(), getJob: vi.fn(), getCalibration: vi.fn(), getProject: vi.fn(), getImage: vi.fn(), downloadMeasurementExport: vi.fn(),
   getContourSource: vi.fn(),
   getContourOverview: vi.fn(),
   runDetection: vi.fn(), runMeasurement: vi.fn(), manualCalibrate: vi.fn(), updateProjectImageJobs: vi.fn(),
@@ -70,10 +70,37 @@ beforeEach(() => {
 })
 
 describe('Workspace contour request and result workflow', () => {
+  it('uses all final mask estimates rather than the reliability-filtered backend summary', async () => {
+    const job = completed('all-masks', true)
+    job.result.measurements = [
+      { ...measurement, detection_id: 17, volume_mm3: .25, measurement_reliable: true, volume_included: true },
+      { ...measurement, detection_id: 18, volume_mm3: .75, measurement_reliable: false, volume_included: false },
+      { ...measurement, detection_id: 19, volume_mm3: 100, measurement_reliable: true, volume_included: true },
+    ]
+    job.result.volume_summary = { available: true, total: .25, count: 1, reliable_count: 1, excluded_count: 1 }
+    job.result.num_organisms = 3
+    const contour = { bbox: [0, 0, 5, 5], contours: [[[0, 0], [5, 0], [5, 5]]] }
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ organisms: [
+      { ...contour, detection_id: 17 }, { ...contour, detection_id: 18, measurement_reliable: false },
+      { ...contour, detection_id: 19, contours: [] },
+    ] }) }))
+    useWorkspaceStore.setState({ image: photo, measureJobId: job.id })
+    useCalibrationStore.getState().setImageCalibration(photo.image_id, 10)
+    useJobStore.getState().updateJob(job)
+    renderPage()
+    const summary = await screen.findByTestId('volume-summary')
+    expect(summary).toHaveTextContent('Final organisms with masks: 2')
+    expect(summary).toHaveTextContent('Total estimated organism volume: 1 mm³')
+    expect(summary).not.toHaveTextContent(/reliable|excluded|calibration|mean|median/i)
+    expect(screen.getAllByRole('button', { name: 'View Results' })).toHaveLength(1)
+    expect(screen.queryByRole('link', { name: /dataset/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Save for Future Training' })).not.toBeInTheDocument()
+  })
+
   it('reports missing image without making a backend request', () => {
     renderPage()
-    fireEvent.click(screen.getByRole('button', { name: 'Napravi konture' }))
-    expect(screen.getByRole('alert')).toHaveTextContent('Najprije učitajte fotografiju')
+    fireEvent.click(screen.getByRole('button', { name: 'Generate Contours' }))
+    expect(screen.getByRole('alert')).toHaveTextContent('Please load an image first')
     expect(api.runContours).not.toHaveBeenCalled()
   })
 
@@ -83,7 +110,7 @@ describe('Workspace contour request and result workflow', () => {
     let finish!: (value: { job_id: string; status: string; model_name: string }) => void
     vi.mocked(api.runContours).mockImplementation(() => new Promise(resolve => { finish = resolve }))
     renderPage()
-    const button = screen.getByRole('button', { name: 'Napravi konture' })
+    const button = screen.getByRole('button', { name: 'Generate Contours' })
     fireEvent.click(button)
     fireEvent.click(button)
     expect(api.runContours).toHaveBeenCalledTimes(1)
@@ -92,29 +119,37 @@ describe('Workspace contour request and result workflow', () => {
     await act(async () => { finish({ job_id: 'contour1', status: 'pending', model_name: 'exp03_no_os' }) })
     act(() => useJobStore.getState().updateJob({ ...completed(), status: 'failed', error: 'Segmentation failed' }))
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Segmentation failed'))
-    expect(screen.getByRole('button', { name: 'Napravi konture' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Generate Contours' })).toBeEnabled()
   })
 
   it('loads automatic measurement results and highlights the correct detection ID rather than its row index', async () => {
     useWorkspaceStore.setState({ image: photo, contourJobId: 'contour1' })
     useJobStore.getState().updateJob(completed())
     renderPage()
-    await waitFor(() => expect(screen.getByTestId('volume-summary')).toHaveTextContent('Konačnih jedinki s maskom: 1'))
+    await waitFor(() => expect(screen.getByTestId('volume-summary')).toHaveTextContent('Final organisms with masks: 1'))
     await waitFor(() => expect(screen.getByTestId('image-viewer')).toHaveAttribute('data-src', 'blob:outer-contours'))
     expect(screen.queryByTestId('selected-centerline')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /View Results/ }))
-    fireEvent.click(await screen.findByText('17'))
+    fireEvent.click(await screen.findByText('18'))
     await waitFor(() => expect(screen.getByTestId('selected-contour')).toHaveAttribute('data-detection-id', '17'))
     expect(screen.getByTestId('selected-centerline')).toBeInTheDocument()
+    expect(screen.getByTestId('selected-contour')).toHaveAttribute('aria-label', 'Detection ID 18')
+    expect(screen.getByText(/Detection ID 18 ·/)).toBeInTheDocument()
     const viewers = screen.getAllByTestId('image-viewer')
     expect(viewers[0]).toHaveAttribute('data-src', 'blob:outer-contours')
     expect(viewers[0].querySelector('svg')).toBeNull()
     expect(viewers[1]).toHaveAttribute('data-src', '/image/photo.png')
     expect(viewers[1].querySelectorAll('line')).toHaveLength(1)
-    expect(viewers[1].querySelectorAll('polyline')).toHaveLength(2)
-    expect(screen.getByText('nije dostupan bez kalibracije')).toBeInTheDocument()
+    expect(viewers[1].querySelectorAll('polyline')).toHaveLength(1)
+    expect(viewers[1].querySelector('[stroke="#ff32ca"]')).toBeNull()
+    expect(screen.getByText('Unavailable')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'CSV' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Excel' })).toBeEnabled()
+    vi.mocked(api.downloadMeasurementExport).mockResolvedValue(undefined)
+    fireEvent.click(screen.getByRole('button', { name: 'CSV' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Excel' }))
+    expect(api.downloadMeasurementExport).toHaveBeenCalledWith('contour1', 'csv', 'measures.csv')
+    expect(api.downloadMeasurementExport).toHaveBeenCalledWith('contour1', 'excel', 'measures.xlsx')
     fireEvent.click(screen.getByTitle('Close (Esc)'))
     expect(screen.queryByTestId('selected-centerline')).not.toBeInTheDocument()
     const view = screen.getAllByRole('combobox').find(element => Array.from((element as HTMLSelectElement).options).some(option => option.value === 'raw'))!
@@ -138,7 +173,8 @@ describe('Workspace contour request and result workflow', () => {
     await waitFor(() => expect(api.runContours).toHaveBeenCalledWith({ image_id: photo.image_id, um_per_pixel: 10, source_contour_job_id: 'contour1' }), { timeout: 2500 })
     expect(api.runDetection).not.toHaveBeenCalled()
     act(() => useJobStore.getState().updateJob(completed('recalibrated', true)))
-    await waitFor(() => expect(screen.getByTestId('volume-summary')).toHaveTextContent('10 µm/px'))
+    await waitFor(() => expect(screen.getByTestId('volume-summary')).toHaveTextContent('0.00003 mm³'))
+    expect(screen.getByTestId('volume-summary')).not.toHaveTextContent('µm/px')
   })
 
   it('after a new detection run, contours send the current detections so masks of older boxes are not reused', async () => {
@@ -151,7 +187,7 @@ describe('Workspace contour request and result workflow', () => {
     renderPage()
     await waitFor(() => expect(api.getContourSource).toHaveBeenCalledWith(photo.image_id))
     await act(async () => { await Promise.resolve() })
-    fireEvent.click(screen.getByRole('button', { name: 'Napravi konture' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Generate Contours' }))
     await waitFor(() => expect(api.runContours).toHaveBeenCalledWith({ image_id: photo.image_id, um_per_pixel: null,
       detection_job_id: 'det-new', source_contour_job_id: 'masks-from-old-boxes' }))
   })

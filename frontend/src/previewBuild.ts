@@ -16,21 +16,21 @@ export function announcePreviewBuild() {
   if (!localPreview) return
   const set = (id: string, text: string) => { const node = document.getElementById(id); if (node) node.textContent = text }
   const htmlBuild = document.querySelector<HTMLMetaElement>('meta[name="collembola-preview-build"]')?.content
-  set('preview-js-build', `JS: ${__EXP03_BUILD_ID__} · ${htmlBuild === __EXP03_BUILD_ID__ ? 'HTML/JS OK' : 'HTML/JS NE ODGOVARAJU'}`)
+  set('preview-js-build', `JS: ${__EXP03_BUILD_ID__} · ${htmlBuild === __EXP03_BUILD_ID__ ? 'HTML/JS OK' : 'HTML/JS MISMATCH'}`)
   const cache = window.__EXP03_PREVIEW_CACHE_AUDIT__
-  set('preview-cache-status', cache?.error ? `Cache cleanup: ${cache.error}` : `SW uklonjen: ${cache?.registrationsRemoved ?? 0}; cache uklonjen: ${cache?.cachesDeleted ?? 0}; localStorage sačuvan`)
+  set('preview-cache-status', cache?.error ? `Cache cleanup: ${cache.error}` : `SW removed: ${cache?.registrationsRemoved ?? 0}; caches removed: ${cache?.cachesDeleted ?? 0}; localStorage preserved`)
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 3000)
   fetch(`/api/preview-build?client-build=${encodeURIComponent(__EXP03_BUILD_ID__)}`, { cache: 'no-store', signal: controller.signal })
     .then(async response => {
-      if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) throw new Error(`HTTP ${response.status}: pogrešan backend/bundle`)
+      if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) throw new Error(`HTTP ${response.status}: incorrect backend/bundle`)
       return response.json()
     })
     .then(data => {
-      set('preview-api-build', `API: ${data.build_id} · PID ${data.pid} · ${data.build_id === __EXP03_BUILD_ID__ ? 'JS/API OK' : 'JS/API NE ODGOVARAJU'}`)
+      set('preview-api-build', `API: ${data.build_id} · PID ${data.pid} · ${data.build_id === __EXP03_BUILD_ID__ ? 'JS/API OK' : 'JS/API MISMATCH'}`)
       const badge = document.getElementById('preview-build-badge')
       if (badge) { badge.dataset.jsBuild = __EXP03_BUILD_ID__; badge.dataset.apiBuild = data.build_id; badge.dataset.builtAt = __EXP03_BUILT_AT__ }
     })
-    .catch(error => set('preview-api-build', `API provjera nije uspjela: ${error.message}`))
+    .catch(error => set('preview-api-build', `API check failed: ${error.message}`))
     .finally(() => clearTimeout(timer))
 }

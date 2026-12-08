@@ -151,6 +151,7 @@ export interface ContourRequest {
 }
 
 export const CENTERLINE_METHOD = 'centerline_circular_sections_v2'
+export const BODY_MASK_RULE = 'whole_original_centerline_component_v1'
 
 export interface VolumeSummary {
   available: boolean
@@ -168,6 +169,7 @@ export interface VolumeSummary {
 }
 
 export interface OrganismContour {
+  body_mask_rule?: string
   detection_id: number
   bbox: [number, number, number, number]
   contours: [number, number][][]

@@ -46,7 +46,7 @@ export default function ProjectsPage() {
     setLoadError(null)
     listProjects(controller.signal)
       .then(data => { if (!cancelled) setProjects(data) })
-      .catch(error => { if (!cancelled) setLoadError(error instanceof Error ? error.message : 'Dohvat projekata nije uspio.') })
+      .catch(error => { if (!cancelled) setLoadError(error instanceof Error ? error.message : 'Failed to load projects.') })
       .finally(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true; controller.abort() }
   }, [reload])
@@ -89,7 +89,7 @@ export default function ProjectsPage() {
       {/* Header */}
       <header className="shrink-0 bg-white border-b px-5 h-12 flex items-center justify-between">
         <div className="flex items-center gap-5">
-          <span className="font-semibold text-gray-900">Collembola</span>
+          <span className="font-semibold text-gray-900">Collemetra</span>
           <nav className="flex items-center gap-1">
             <Link
               to="/projects"
@@ -111,7 +111,6 @@ export default function ProjectsPage() {
                 Fine-Tune
               </Link>
             )}
-            <Link to="/detector-dataset" className="text-sm px-3 py-1 text-teal-700">Dataset za trening</Link>
           </nav>
         </div>
         <button
@@ -196,12 +195,12 @@ export default function ProjectsPage() {
           {/* Projects grid */}
           {loadError && (
             <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-900">
-              <p className="font-semibold">Ne mogu učitati projekte.</p>
+              <p className="font-semibold">Unable to load projects.</p>
               <p className="mt-1">{loadError}</p>
-              <p className="mt-1">Ova greška ne briše bazu ni postojeće projekte.</p>
+              <p className="mt-1">Your database and existing projects are preserved.</p>
               <button onClick={() => setReload(value => value + 1)} disabled={loading}
                 className="mt-3 rounded border border-red-300 bg-white px-3 py-1.5 font-medium disabled:opacity-50">
-                Pokušaj ponovno
+                Try again
               </button>
             </div>
           )}

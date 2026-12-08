@@ -20,12 +20,12 @@ describe('Project list bounded loading and failures', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Loading')
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
-    expect(screen.getByRole('alert')).toHaveTextContent('/api/projects nije dovršen unutar 10 s')
+    expect(screen.getByRole('alert')).toHaveTextContent('/api/projects did not complete within 10 s')
     expect(screen.queryByText('No projects yet.')).not.toBeInTheDocument()
     expect(fetcher.mock.calls[0][1].signal.aborted).toBe(true)
     expect(fetcher.mock.calls[0][1].cache).toBe('no-store')
     fetcher.mockResolvedValueOnce(response())
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Pokušaj ponovno' })) })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Try again' })) })
     expect(screen.getByText('Preserved project')).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(fetcher).toHaveBeenCalledTimes(2)
@@ -36,7 +36,7 @@ describe('Project list bounded loading and failures', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, status: 200,
       headers: new Headers({ 'content-type': 'application/json' }), json: () => new Promise(() => {}) }))
     const pending = listProjects()
-    const assertion = expect(pending).rejects.toThrow('unutar 10 s')
+    const assertion = expect(pending).rejects.toThrow('within 10 s')
     await vi.advanceTimersByTimeAsync(10_000)
     await assertion
   })
@@ -50,7 +50,7 @@ describe('Project list bounded loading and failures', () => {
   it('identifies a misrouted HTTP 200 HTML response instead of treating it as project data', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('<html>SPA fallback</html>',
       { status: 200, headers: { 'Content-Type': 'text/html' } })))
-    await expect(listProjects()).rejects.toThrow('/api/projects vratio je HTTP 200, ali ne JSON')
+    await expect(listProjects()).rejects.toThrow('/api/projects returned HTTP 200 without JSON')
   })
 
   it('cancels a pending project request on navigation', async () => {

@@ -33,7 +33,7 @@ export default function FineTunePage() {
       {/* Header */}
       <header className="shrink-0 bg-white border-b px-5 h-12 flex items-center justify-between">
         <div className="flex items-center gap-5">
-          <span className="font-semibold text-gray-900">Collembola</span>
+          <span className="font-semibold text-gray-900">Collemetra</span>
           <nav className="flex items-center gap-1">
             <Link
               to="/projects"

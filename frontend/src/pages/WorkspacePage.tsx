@@ -10,7 +10,6 @@ import { MeasurementModal } from '../components/MeasurementModal'
 import { WorkspaceSidebar } from '../components/WorkspaceSidebar'
 import ExperimentalContourAction from '../components/ExperimentalContourAction'
 import ContourHighlight from '../components/ContourHighlight'
-import SaveDetectorDataset from '../components/SaveDetectorDataset'
 import BoxCoordinateEditor from '../components/BoxCoordinateEditor'
 import {
   runDetection,
@@ -25,6 +24,7 @@ import {
   runContours,
   getContourSource,
   getContourOverview,
+  downloadMeasurementExport,
 } from '../api/client'
 import { useJobProgress } from '../hooks/useJob'
 import { useRefinement } from '../hooks/useRefinement'
@@ -32,8 +32,9 @@ import { useCalibrationStore } from '../store/calibrationStore'
 import { useAuthStore } from '../store/authStore'
 import { useWorkspaceStore } from '../store/workspaceStore'
 import { useProjectStore } from '../store/projectStore'
-import type { ImageInfo, ProjectImage, OrganismContour, VolumeSummary } from '../api/types'
-import { CENTERLINE_METHOD } from '../api/types'
+import type { ImageInfo, ProjectImage, OrganismContour } from '../api/types'
+import { BODY_MASK_RULE, CENTERLINE_METHOD } from '../api/types'
+import { summarizeFinalMaskVolumes } from '../utils/volumeSummary'
 
 type ModalType = 'advanced-detection' | null
 type Point = [number, number]
@@ -126,6 +127,7 @@ export default function WorkspacePage() {
   const [contourError, setContourError] = useState<string | null>(null)
   const [availableContourSource, setAvailableContourSource] = useState<string | null>(null)
   const [organismContours, setOrganismContours] = useState<OrganismContour[]>([])
+  const [loadedContourJobId, setLoadedContourJobId] = useState<string | null>(null)
   const [selectedContourId, setSelectedContourId] = useState<number | null>(null)
   const contourJob = useJobProgress(contourJobId)
   const contourBusy = contourSubmitting || (contourJobId != null && (!contourJob || contourJob.status === 'pending' || contourJob.status === 'running'))
@@ -133,16 +135,19 @@ export default function WorkspacePage() {
   const isExperimentalMeasurement = measurementDone
   const needsCurrentMeasurement = measureJob?.status === 'completed' && !measurementDone
   const calibrationMatchesResult = !isExperimentalMeasurement || (measureJob?.result.calibration_um_per_px ?? null) === contourCalibration
-  const volumeSummary = isExperimentalMeasurement && calibrationMatchesResult ? measureJob?.result.volume_summary as VolumeSummary : null
+  const volumeSummary = useMemo(() => {
+    if (!isExperimentalMeasurement || !calibrationMatchesResult || loadedContourJobId !== measureJob?.id) return null
+    return summarizeFinalMaskVolumes(Array.isArray(measureJob.result.measurements) ? measureJob.result.measurements : [], organismContours)
+  }, [isExperimentalMeasurement, calibrationMatchesResult, loadedContourJobId, measureJob?.id, measureJob?.result.measurements, organismContours])
   const selectedContour = useMemo(() => organismContours.find(c => c.detection_id === selectedContourId) ?? null, [organismContours, selectedContourId])
   const selectedContourBox = useMemo(() => selectedContour ? { x1: selectedContour.bbox[0], y1: selectedContour.bbox[1], x2: selectedContour.bbox[2], y2: selectedContour.bbox[3] } : null, [selectedContour])
 
   const submitContours = useCallback(async (sourceContourJobId?: string) => {
-    if (!image) { setContourError('Najprije učitajte fotografiju.'); return }
+    if (!image) { setContourError('Please load an image first.'); return }
     if (contourSubmitLock.current || contourBusy) return
     if (refinement.hasUnsavedEdits) {
       // Measuring uses the saved annotation file or the detection job, never unsaved edits (e.g. a merge).
-      setContourError('Spremite izmjene pravokutnika (Save) prije mjerenja; inače se ne bi mjerili prikazani pravokutnici.')
+      setContourError('Save box edits before measuring to use the displayed boxes.')
       return
     }
     const imageId = image.image_id
@@ -165,7 +170,7 @@ export default function WorkspacePage() {
       setContourJobIdState(response.job_id)
       workspaceStore.setContourJobId(response.job_id)
     } catch (error) {
-      if (activeImageRef.current === imageId) setContourError(error instanceof Error ? error.message : 'Izrada kontura nije uspjela.')
+      if (activeImageRef.current === imageId) setContourError(error instanceof Error ? error.message : 'Contour generation failed.')
     } finally {
       contourSubmitLock.current = false
       setContourSubmitting(false)
@@ -184,7 +189,7 @@ export default function WorkspacePage() {
     let cancelled = false
     getJob(contourJobId).catch(error => {
       if (!cancelled) {
-        setContourError(`Posao kontura nije dostupan: ${error.message}`)
+        setContourError(`Contour job unavailable: ${error.message}`)
         setContourJobIdState(null)
         workspaceStore.setContourJobId(null)
       }
@@ -193,7 +198,7 @@ export default function WorkspacePage() {
   }, [contourJobId, workspaceStore.setContourJobId])
 
   useEffect(() => {
-    if (contourJob?.status === 'failed') setContourError(`Izrada kontura i mjerenja nije uspjela: ${contourJob.error ?? 'nepoznata greška'}`)
+    if (contourJob?.status === 'failed') setContourError(`Contour generation and measurement failed: ${contourJob.error ?? 'unknown error'}`)
     if (contourJob?.status !== 'completed' || contourJob.result.image_id !== image?.image_id || contourJob.result.measurement_method !== CENTERLINE_METHOD) return
     setAvailableContourSource(contourJob.id)
     if (measureJobId !== contourJob.id) {
@@ -212,16 +217,26 @@ export default function WorkspacePage() {
   }, [isExperimentalMeasurement, contourBusy, contourJob?.status, measureJob?.id, measureJob?.result.calibration_um_per_px, contourCalibration, submitContours])
 
   useEffect(() => {
+    setLoadedContourJobId(null)
     if (!isExperimentalMeasurement || !measureJob || typeof measureJob.result.contours_path !== 'string') {
       setOrganismContours([])
       return
     }
     let cancelled = false
+    setOrganismContours([])
     const filename = basename(measureJob.result.contours_path)!
     fetch(outputFileUrl(measureJob.id, filename)).then(response => {
-      if (!response.ok) throw new Error('Konture nisu dostupne za prikaz.')
+      if (!response.ok) throw new Error('Contours are unavailable for display.')
       return response.json()
-    }).then(data => { if (!cancelled) setOrganismContours(data.organisms) }).catch(error => { if (!cancelled) setContourError(error.message) })
+    }).then(data => {
+      if (measureJob.result.body_mask_rule === BODY_MASK_RULE && data.body_mask_rule !== BODY_MASK_RULE) {
+        throw new Error('Contours do not match this job’s body mask version.')
+      }
+      if (!cancelled) {
+        setOrganismContours(data.organisms)
+        setLoadedContourJobId(measureJob.id)
+      }
+    }).catch(error => { if (!cancelled) setContourError(error.message) })
     return () => { cancelled = true }
   }, [isExperimentalMeasurement, measureJob?.id, measureJob?.result.contours_path])
 
@@ -575,7 +590,7 @@ export default function WorkspacePage() {
     }
   }
 
-  const UNSAVED_PREFIX = 'Spremite izmjene pravokutnika'
+  const UNSAVED_PREFIX = 'Save box edits before measuring'
   useEffect(() => {
     if (!refinement.hasUnsavedEdits) setContourError(prev => prev?.startsWith(UNSAVED_PREFIX) ? null : prev)
   }, [refinement.hasUnsavedEdits])
@@ -632,11 +647,11 @@ export default function WorkspacePage() {
   const handleExport = (format: 'image' | 'csv' | 'excel') => {
     if (!measureJob || !measureJob.result) return
     if (format !== 'image' && !isExperimentalMeasurement) {
-      setContourError('Najprije izračunajte rezultate središnjom linijom.')
+      setContourError('Run centerline measurement first.')
       return
     }
     if (format !== 'image' && isExperimentalMeasurement && !calibrationMatchesResult) {
-      setContourError('Mjerenja se ponovno računaju za novu kalibraciju. Pričekajte dovršetak prije izvoza.')
+      setContourError('Measurements are being recalculated for the new scale. Wait for completion before exporting.')
       return
     }
 
@@ -648,18 +663,10 @@ export default function WorkspacePage() {
       link.click()
     } else if (format === 'csv' && measureJob.result.csv_path) {
       const filename = basename(measureJob.result.csv_path)!
-      const url = outputFileUrl(measureJob.id, filename)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = filename
-      link.click()
+      void downloadMeasurementExport(measureJob.id, 'csv', filename).catch(error => setContourError(error.message))
     } else if (format === 'excel' && measureJob.result.excel_path) {
       const filename = basename(measureJob.result.excel_path)!
-      const url = outputFileUrl(measureJob.id, filename)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = filename
-      link.click()
+      void downloadMeasurementExport(measureJob.id, 'excel', filename).catch(error => setContourError(error.message))
     }
   }
 
@@ -671,7 +678,7 @@ export default function WorkspacePage() {
       {/* Top bar */}
       <header className="shrink-0 bg-white border-b px-5 h-12 flex items-center justify-between">
         <div className="flex items-center gap-5">
-          <span className="font-semibold text-gray-900">Collembola</span>
+          <span className="font-semibold text-gray-900">Collemetra</span>
           <nav className="flex items-center gap-1">
             {currentProjectId && (
               <Link
@@ -701,7 +708,6 @@ export default function WorkspacePage() {
                 Fine-Tune
               </Link>
             )}
-            <Link to="/detector-dataset" className="text-sm px-3 py-1 text-teal-700">Dataset za trening</Link>
           </nav>
           {image && (
             <span
@@ -738,7 +744,7 @@ export default function WorkspacePage() {
             </div>
             <ImageUploader onUploaded={setImage} />
             <ExperimentalContourAction busy={contourBusy} job={contourJob ?? null} error={contourError}
-              calibration={contourCalibration} onRun={() => { void submitContours() }} />
+              onRun={() => { void submitContours() }} />
           </div>
         </div>
       ) : (
@@ -806,23 +812,17 @@ export default function WorkspacePage() {
                 onAdvancedSettings={() => setModalOpen('advanced-detection')}
                 annotationsSaved={refinement.annotationsSaved}
                 boxCount={refinement.boxes.length}
-                detectorDatasetAction={<SaveDetectorDataset key={image.image_id} imageId={image.image_id}
-                  sourceJobId={refinement.restoredSourceJobId || detectionJobId}
-                  boxes={refinement.boxes} disabled={refinement.isLoading || !!refinement.error || (!!detectionJobId && !detectionDone)} />}
                 measurementDone={measurementDone}
                 measureJob={measureJob ?? null}
-                measureError={needsCurrentMeasurement ? 'Za prikaz rezultata pokrenite mjerenje središnjom linijom. Odgovarajuće spremljene maske ponovno će se koristiti.' : measureError}
+                measureError={needsCurrentMeasurement ? 'Run centerline measurement to view results. Matching saved masks will be reused.' : measureError}
                 onRunMeasurement={handleRunMeasurement}
                 csvDataLength={csvData?.length ?? 0}
-                onViewResults={() => setShowMeasurementModal(true)}
                 onReset={handleReset}
                 contourBusy={contourBusy}
                 contourJob={contourJob ?? null}
                 contourError={contourError}
-                contourCalibration={contourCalibration}
                 onRunContours={() => { void submitContours() }}
                 volumeSummary={volumeSummary}
-                contourCount={isExperimentalMeasurement ? Number(measureJob?.result.num_organisms ?? 0) : 0}
               />
             </aside>
           )}
@@ -1106,8 +1106,10 @@ export default function WorkspacePage() {
         onRowClick={handleRowClick}
         onExport={(fmt) => handleExport(fmt)}
         measurementDone={measurementDone && calibrationMatchesResult}
+        resultJobId={measureJob?.id}
+        bodyMaskRule={typeof measureJob?.result.body_mask_rule === 'string' ? measureJob.result.body_mask_rule : undefined}
         selectionPreview={isExperimentalMeasurement && image && selectedContour ? (
-          <ImageViewer src={imageUrl(image.image_id, image.filename)} alt="Odabrana exp03 kontura" className="h-full" focusBox={selectedContourBox}
+          <ImageViewer src={imageUrl(image.image_id, image.filename)} alt="Selected exp03 contour" className="h-full" focusBox={selectedContourBox}
             transformOverlay={<ContourHighlight contour={selectedContour} width={image.width} height={image.height} />} />
         ) : undefined}
       />

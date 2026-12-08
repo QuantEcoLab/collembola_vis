@@ -9,8 +9,14 @@ import {
 } from '@tanstack/react-table'
 import { useState, useMemo, useEffect, useRef } from 'react'
 import { ArrowUpDown, Columns3 } from 'lucide-react'
-import { formatVolume } from './VolumeSummary'
+import { formatVolume } from '../utils/volumeSummary'
 import { CENTERLINE_METHOD } from '../api/types'
+import { displayDetectionId } from '../utils/measurementDisplay'
+
+// Presentation only: retain these fields on original rows for summaries and exports.
+const EXCLUDED_COLUMNS = new Set([
+  'measurement_status', 'measurement_reliable', 'volume_included', 'warning', 'warning_codes', 'dedup_status', 'touches_crop_edge',
+])
 
 // Columns hidden by default — raw pixel coords and metadata noise
 const DEFAULT_HIDDEN = new Set([
@@ -28,12 +34,11 @@ interface MeasurementRow {
 }
 
 const EXP_HEADERS: Record<string, string> = {
-  detection_id: 'Detection ID', segmentation_confidence: 'Seg. confidence', volume_mm3: 'Procijenjeni volumen (mm³)',
-  volume_unit: 'Jedinica volumena', length_mm: 'Zakrivljena duljina (mm)', width_mm: 'Medijan lokalne širine (mm)',
-  length_px: 'Zakrivljena duljina (px)', width_px: 'Medijan lokalne širine (px)', area_px: 'Površina tijela (px²)', area_mm2: 'Površina tijela (mm²)',
-  measurement_status: 'Pouzdanost', measurement_reliable: 'Pouzdano', volume_included: 'U ukupnom volumenu',
-  perimeter_px: 'Opseg (px)', perimeter_mm: 'Opseg (mm)', calibration_um_per_px: 'Kalibracija (µm/px)',
-  dedup_status: 'Dedup', touches_crop_edge: 'Dodir ruba cropa', warning: 'Upozorenje',
+  detection_id: 'Detection ID', segmentation_confidence: 'Seg. confidence', volume_mm3: 'Estimated Volume (mm³)',
+  estimated_volume_mm3: 'Estimated Volume (mm³)',
+  volume_unit: 'Volume unit', length_mm: 'Curved length (mm)', width_mm: 'Median local width (mm)',
+  length_px: 'Curved length (px)', width_px: 'Median local width (px)', area_px: 'Body area (px²)', area_mm2: 'Body area (mm²)',
+  perimeter_px: 'Perimeter (px)', perimeter_mm: 'Perimeter (mm)', calibration_um_per_px: 'Calibration (µm/px)',
 }
 
 function defaultVisibility(data: MeasurementRow[]): VisibilityState {
@@ -42,8 +47,7 @@ function defaultVisibility(data: MeasurementRow[]): VisibilityState {
   if (!experimental) return Object.fromEntries(Object.keys(data[0]).map(k => [k, !DEFAULT_HIDDEN.has(k)]))
   const calibrated = typeof data[0].calibration_um_per_px === 'number'
   const metrics = calibrated ? ['length_mm', 'width_mm', 'area_mm2', 'perimeter_mm'] : ['length_px', 'width_px', 'area_px', 'perimeter_px']
-  const shown = new Set(['detection_id', 'volume_mm3', 'measurement_status', 'volume_included', ...metrics,
-    'calibration_um_per_px', 'dedup_status', 'touches_crop_edge', 'warning'])
+  const shown = new Set(['detection_id', 'volume_mm3', ...metrics, 'calibration_um_per_px'])
   return Object.fromEntries(Object.keys(data[0]).map(k => [k, shown.has(k)]))
 }
 
@@ -86,20 +90,21 @@ export default function MeasurementTable({ data, selectedIndex, onRowClick }: Pr
   const columns = useMemo(() => {
     if (!data.length) return []
     const helper = createColumnHelper<MeasurementRow>()
-    const priority = ['detection_id', 'measurement_status', 'volume_included', 'length_mm', 'length_px', 'volume_mm3', 'width_mm', 'width_px', 'warning']
+    const priority = ['detection_id', 'length_mm', 'length_px', 'volume_mm3', 'width_mm', 'width_px']
     const position = (key: string) => { const index = priority.indexOf(key); return index < 0 ? 100 : index }
-    return Object.keys(data[0]).sort((a, b) => position(a) - position(b)).map((key) =>
+    return Object.keys(data[0]).filter(key => !EXCLUDED_COLUMNS.has(key)).sort((a, b) => position(a) - position(b)).map((key) =>
       helper.accessor(key, {
         id: key,
         header: experimental ? EXP_HEADERS[key] ?? key : key,
         cell: (info) => {
           const v = info.getValue()
-          if (experimental && key === 'volume_mm3') {
-            const reason = info.row.original.volume_unit
-            return typeof v === 'number' ? formatVolume(v) : typeof reason === 'string' && reason.startsWith('nije') ? reason : 'nije dostupan bez kalibracije'
+          if (key === 'detection_id' && (typeof v === 'number' || typeof v === 'string')) return displayDetectionId(v)
+          if (experimental && (key === 'volume_mm3' || key === 'estimated_volume_mm3')) {
+            return typeof v === 'number' ? formatVolume(v) : 'Unavailable'
           }
+          if (key === 'volume_unit') return v === 'mm³' ? v : 'Unavailable'
           if (v == null) return '—'
-          if (typeof v === 'boolean') return v ? 'DA' : 'NE'
+          if (typeof v === 'boolean') return v ? 'Yes' : 'No'
           return typeof v === 'number' ? (Number.isInteger(v) ? v : v.toFixed(4)) : v
         },
       }),
@@ -130,7 +135,7 @@ export default function MeasurementTable({ data, selectedIndex, onRowClick }: Pr
   }, [selectedIndex, table])
 
   if (!data.length) return <p className="text-sm text-gray-500 p-4">No data</p>
-  if (!experimental) return <p className="text-sm text-amber-800 p-4">Za prikaz rezultata pokrenite mjerenje središnjom linijom.</p>
+  if (!experimental) return <p className="text-sm text-amber-800 p-4">Run centerline measurement to view results.</p>
 
   const visibleCount = table.getVisibleFlatColumns().length
   const totalCount = table.getAllColumns().length
@@ -140,7 +145,7 @@ export default function MeasurementTable({ data, selectedIndex, onRowClick }: Pr
       {/* Toolbar */}
       <div className="flex items-center justify-between px-3 py-1.5 border-b bg-gray-50 shrink-0">
         <span className="text-xs text-gray-500">
-          {data.length} organisms · {visibleCount}/{totalCount} columns · Nepouzdane procjene ne ulaze u ukupni volumen.
+          {data.length} organisms · {visibleCount}/{totalCount} columns
         </span>
         <div className="relative" ref={colMenuRef}>
           <button
@@ -193,14 +198,14 @@ export default function MeasurementTable({ data, selectedIndex, onRowClick }: Pr
 
       {/* Table */}
       <div className="overflow-auto flex-1 min-h-0">
-        <table className="min-w-full text-sm">
-          <thead className="bg-gray-50 sticky top-0 z-10">
+        <table className="min-w-full text-sm bg-white text-gray-900">
+          <thead className="bg-white sticky top-0 z-10">
             {table.getHeaderGroups().map((hg) => (
               <tr key={hg.id}>
                 {hg.headers.map((h) => (
                   <th
                     key={h.id}
-                    className={`px-3 py-2 text-left font-medium cursor-pointer select-none whitespace-nowrap border-b ${experimental && h.column.id === 'volume_mm3' ? 'bg-violet-100 text-violet-950 font-bold' : 'text-gray-600'}`}
+                    className="px-3 py-2 text-left font-medium cursor-pointer select-none whitespace-nowrap border-b bg-white text-gray-900"
                     onClick={h.column.getToggleSortingHandler()}
                   >
                     <span className="flex items-center gap-1">
@@ -219,19 +224,13 @@ export default function MeasurementTable({ data, selectedIndex, onRowClick }: Pr
                 <tr
                   key={row.id}
                   onClick={() => onRowClick?.(row.index)}
-                  className={`${
-                    isSelected ? 'bg-amber-50' : row.original.measurement_reliable === false ? 'bg-orange-50 text-orange-950' : 'hover:bg-gray-50'
-                  } ${onRowClick ? 'cursor-pointer' : ''}`}
+                  aria-selected={isSelected}
+                  className={`bg-white text-gray-900 hover:bg-gray-50 ${isSelected ? 'outline outline-1 -outline-offset-1 outline-gray-400' : ''} ${onRowClick ? 'cursor-pointer' : ''}`}
                 >
-                  {row.getVisibleCells().map((cell, ci) => (
+                  {row.getVisibleCells().map((cell) => (
                     <td
                       key={cell.id}
-                      title={cell.column.id === 'volume_mm3' && row.original.measurement_reliable === false ? 'Dijagnostička procjena — isključena iz ukupnog volumena' : undefined}
-                      className={`px-3 py-1.5 whitespace-nowrap ${experimental && cell.column.id === 'volume_mm3' ? row.original.measurement_reliable === false ? 'bg-orange-100 text-orange-950 ' : 'bg-violet-50 text-violet-950 font-bold text-base ' : ''}${
-                        isSelected
-                          ? `text-amber-900 font-medium${ci === 0 ? ' border-l-2 border-amber-400' : ''}`
-                          : ''
-                      }`}
+                      className="px-3 py-1.5 whitespace-nowrap bg-inherit text-gray-900"
                     >
                       {flexRender(cell.column.columnDef.cell, cell.getContext())}
                     </td>
