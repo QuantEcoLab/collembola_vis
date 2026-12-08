@@ -49,6 +49,26 @@ def test_unreliable_candidates_keep_diagnostics_but_never_enter_any_volume_stati
     assert all(r["measurement_method"] == METHOD for r in rows)
 
 
+def test_saved_final_masks_and_viewer_contours_include_connected_regions_only(isolated):
+    y, x = np.mgrid[:120, :180]
+    raw = (x - np.clip(x, 40, 130))**2 + (y - 60)**2 <= 12**2
+    raw[20:61, 75:85] = True
+    raw[3:7, 3:7] = True
+    source = record(0, raw)
+    original_bytes = Path(source['mask_path']).read_bytes()
+    geometry = []
+    rows, _ = contours.measure_final_masks([source], 8., geometries=geometry, body_masks_dir=settings.outputs_dir / 'new_body_masks')
+    final = cv2.imread(geometry[0]['final_body_mask_path'], 0) > 0
+    assert not (final & ~raw).any()
+    assert final[20:61, 75:85].all()
+    assert not final[3:7, 3:7].any()
+    assert rows[0]['area_px'] == int(final.sum())
+    assert rows[0]['area_mm2'] == pytest.approx(final.sum() * .008**2)
+    assert Path(source['mask_path']).read_bytes() == original_bytes
+    expected, _ = cv2.findContours(final.astype('uint8'), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    assert geometry[0]['contours'] == [c[:, 0, :].astype(float).tolist() for c in expected if len(c) >= 3]
+
+
 @pytest.mark.parametrize("old_method", ["fast", "sam"])
 def test_legacy_api_method_names_cannot_select_old_measurement_algorithms(isolated, monkeypatch, old_method):
     monkeypatch.setattr(contours, "find_saved_source", lambda image_id, **filters: None)

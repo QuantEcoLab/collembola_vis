@@ -429,7 +429,9 @@ async def download_results_zip(
                 stem = csv_file.stem
                 arcname = f"{stem}_{img['image_id'][:8]}.csv"
             seen_names.add(arcname)
-            zf.write(csv_file, arcname)
+            from backend.services.measurement_export import presentation_export
+            content, _, _ = presentation_export(job.result, 'csv')
+            zf.writestr(arcname, content)
             added += 1
 
     if added == 0:

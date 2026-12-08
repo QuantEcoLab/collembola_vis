@@ -14,6 +14,7 @@ from skimage.morphology import skeletonize
 
 @dataclass(frozen=True)
 class Config:
+    whole_original_component: bool = True
     opening_radius_fraction: float = 0.35
     minimum_opening_radius_px: float = 1.0
     reference_radius_quantile: float = 0.99
@@ -33,6 +34,28 @@ def largest_component(mask):
     if not count:
         return np.zeros_like(mask, dtype=bool), []
     return labels == (int(np.argmax(sizes)) + 1), sorted(map(int, sizes), reverse=True)
+
+
+def original_component_for_line(mask, centerline):
+    """Select the whole original8-connected component, without growing any pixels.
+
+    Rasterization is only a lookup; the floating-point measurement line is unchanged.
+    Missing/ambiguous intersections never fall back to the largest/nearest component.
+    """
+    import cv2
+
+    raw = np.asarray(mask, dtype=bool)
+    line = np.asarray(centerline, dtype=float)
+    if raw.ndim != 2 or line.ndim != 2 or line.shape[1] != 2 or len(line) < 2 or not np.isfinite(line).all():
+        raise ValueError('Expected a2-D original mask and a finite main centerline')
+    labels, _ = ndi.label(raw, structure=np.ones((3, 3)))
+    lookup = np.zeros(raw.shape, np.uint8)
+    cv2.polylines(lookup, [np.rint(line).astype(np.int32)], False, 1, 1, cv2.LINE_8)
+    hits = np.unique(labels[lookup > 0])
+    hits = hits[hits > 0]
+    if len(hits) != 1:
+        raise ValueError('Main line must intersect exactly one original component')
+    return labels == hits[0]
 
 
 def distance(mask):
@@ -209,6 +232,11 @@ def analyze(mask, calibration_um_per_px=None, config=Config()):
            'centerline_xy': [], 'cross_sections': []}
 
     def finish():
+        if config.whole_original_component and not out['centerline_xy']:
+            # Without a main line there is no valid component selector.
+            out['path_body_mask'] = out['body_mask'].copy()
+            out['body_mask'] = np.zeros_like(raw)
+            out['body_area_px'] = 0
         out['geometry_unreliable'] = bool(warnings)
         return out
 
@@ -331,6 +359,24 @@ def analyze(mask, calibration_um_per_px=None, config=Config()):
     out['length_px'] = float(lengths.sum())
     out['endpoint_chord_px'] = float(np.linalg.norm(path[-1] - path[0]))
     out['tortuosity'] = out['length_px'] / max(out['endpoint_chord_px'], 1e-9)
+    if config.whole_original_component:
+        # All preceding operations locate the SAME main line as before. They are
+        # not a final-body filter: pink/pruned branches never remove source pixels.
+        out['path_body_mask'] = body.copy()
+        try:
+            body = original_component_for_line(raw, path)
+        except ValueError:
+            warnings.append('FINAL_BODY_COMPONENT_AMBIGUOUS')
+            out['body_mask'] = np.zeros_like(raw)
+            out['body_area_px'] = 0
+            return finish()
+        out['body_mask'] = body
+        out['body_area_px'] = int(body.sum())
+        out['body_area_loss_fraction'] = 1 - float(body.sum()) / float(main.sum())
+        out['restored_connected_area_px'] = int((body & ~out['path_body_mask']).sum())
+        out['excluded_original_area_px'] = int((raw & ~body).sum())
+        out['final_body_rule'] = 'whole_original_centerline_component_v1'
+        field = signed_distance(body)
     position = 0.
     valid_widths = True
     sections = []

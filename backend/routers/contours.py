@@ -4,6 +4,8 @@ import json
 import math
 import threading
 from pathlib import Path
+from typing import Literal
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
@@ -72,6 +74,21 @@ def outer_contour_overview(job_id: str):
     except (ValueError, KeyError) as exc:
         raise HTTPException(400, str(exc)) from exc
     return Response(content, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/export/{job_id}")
+def export_measurements(job_id: str, format: Literal['csv', 'excel'] = 'csv'):
+    """User-facing ID+1 exports, including historical jobs, without rewriting files."""
+    from backend.services.measurement_export import presentation_export
+    job = job_manager.get(job_id)
+    if job is None or job.status != JobStatus.COMPLETED or job.result.get('measurement_method') != METHOD:
+        raise HTTPException(404, "Dovršena mjerenja nisu dostupna.")
+    try:
+        content, name, media_type = presentation_export(job.result, format)
+    except (FileNotFoundError, KeyError) as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return Response(content, media_type=media_type, headers={
+        'Content-Disposition': "attachment; filename*=UTF-8''" + quote(name), 'Cache-Control': 'no-store'})
 
 
 @router.post("/run")

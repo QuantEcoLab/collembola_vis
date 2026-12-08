@@ -4,7 +4,7 @@ import math
 import numpy as np
 from scipy.spatial import cKDTree
 
-from scripts.experimental_centerline import Config, analyze, graph_diameter_path, prune_branches, skeleton_graph
+from scripts.experimental_centerline import Config, analyze, graph_diameter_path, prune_branches, skeleton_graph, original_component_for_line
 
 
 def capsule():
@@ -45,7 +45,7 @@ def test_curved_capsule_follows_arc_not_chord():
     assert result['length_mm'] is None and result['volume_mm3'] is None
 
 
-def test_thin_legs_and_antenna_do_not_become_main_path_or_width():
+def test_connected_legs_are_included_without_changing_the_main_path():
     mask = capsule()
     mask[40:100, 108:113] = True
     mask[98:103, 25:60] = True
@@ -54,7 +54,10 @@ def test_thin_legs_and_antenna_do_not_become_main_path_or_width():
     assert path[:, 1].min() > 90
     assert path[:, 1].max() < 110
     assert path[:, 0].min() > 40
-    assert result['width_max_px'] < 38
+    legacy = analyze(mask, config=Config(whole_original_component=False))
+    assert result['centerline_xy'] == legacy['centerline_xy']
+    assert np.array_equal(result['body_mask'], mask)
+    assert result['width_max_px'] > legacy['width_max_px']
     assert 145 < result['length_px'] < 160
 
 
@@ -100,12 +103,57 @@ def test_short_thin_side_branch_is_pruned_without_removing_body_ends():
     assert np.all(path[:, 1] == 30)
 
 
-def test_branch_pixels_not_only_branch_skeleton_are_excluded_from_width_mask():
+def test_pink_branch_territory_is_diagnostic_only_and_width_uses_original_boundary():
     mask = capsule()
     mask[55:101, 104:118] = True  # survives scale opening, but is a short side limb
     result = analyze(mask)
     assert result['removed_branches']
     assert result['branch_territory_removed_area_px'] > 0
-    assert not result['body_mask'][65, 110]
-    assert result['width_max_px'] < 38
+    assert result['body_mask'][65, 110]
+    assert np.array_equal(result['body_mask'], mask)
+    assert not (result['body_mask'] & ~mask).any()
+    assert result['width_max_px'] > 38
     assert all(abs(p[1] - 100) < 10 for p in result['centerline_xy'])
+
+
+def test_component_selection_excludes_even_a_larger_disconnected_neighbor_and_preserves_holes():
+    raw = np.zeros((100, 150), dtype=bool)
+    raw[30:60, 10:60] = True
+    raw[20:80, 85:145] = True  # Larger neighbor must not be selected.
+    raw[32:36, 35:39] = False  # Original background is never filled.
+    raw[15:31, 25:29] = True   # Connected area with no branch condition.
+    before = raw.copy()
+    final = original_component_for_line(raw, [[15, 45], [55, 45]])
+    assert np.array_equal(raw, before)
+    assert not (final & ~raw).any()
+    assert final[15:31, 25:29].all()
+    assert not final[:, 85:].any()
+    assert not final[32:36, 35:39].any()
+    assert np.array_equal(final[:, :80], raw[:, :80])
+
+
+def test_component_lookup_does_not_guess_for_missing_or_ambiguous_line():
+    import pytest
+    raw = np.zeros((50, 100), dtype=bool)
+    raw[10:40, 10:30] = raw[10:40, 60:90] = True
+    for line in ([[2, 2], [5, 5]], [[20, 25], [70, 25]]):
+        with pytest.raises(ValueError, match='exactly one'):
+            original_component_for_line(raw, line)
+
+
+def test_production_analysis_excludes_detached_noise_and_integrates_new_widths_on_same_line():
+    mask = capsule()
+    mask[55:101, 104:118] = True
+    mask[5:10, 5:10] = True
+    old = analyze(mask, 8., Config(whole_original_component=False))
+    new = analyze(mask, 8.)
+    assert new['centerline_xy'] == old['centerline_xy']
+    assert new['length_px'] == old['length_px']
+    assert not (new['body_mask'] & ~mask).any()
+    assert not new['body_mask'][5:10, 5:10].any()
+    assert new['body_mask'][55:101, 104:118].all()
+    for before, after in zip(old['cross_sections'], new['cross_sections']):
+        for key in ('s_px', 'x_px', 'y_px', 'normal_xy', 'delta_l_px'):
+            assert before[key] == after[key]
+    assert math.isclose(new['volume_px3'], sum(math.pi * (s['width_px']/2)**2*s['delta_l_px'] for s in new['cross_sections']))
+    assert new['volume_px3'] > old['volume_px3']

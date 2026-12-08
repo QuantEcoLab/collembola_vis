@@ -10,7 +10,7 @@ from pathlib import Path
 
 from backend.config import settings
 from backend.jobs.models import Job, JobType
-from backend.services.centerline_measurement import FORMULA, METHOD, measure_mask, summarize
+from backend.services.centerline_measurement import BODY_MASK_RULE, FORMULA, METHOD, measure_mask, summarize
 
 REPO = Path(__file__).resolve().parents[2]
 EXP03_SHA256 = "3fe97dd43f387815f8ee947eb5d02a6b0a7afadc1be59942a6b4a1f49f9aa0da"
@@ -92,7 +92,7 @@ def _legacy_pipeline():
     return run_final_pipeline_comparison
 
 
-def measure_final_masks(records, um_per_pixel, *, geometries=None, progress_callback=None):
+def measure_final_masks(records, um_per_pixel, *, geometries=None, progress_callback=None, body_masks_dir=None):
     """Measure retained masks using the approved method; exclude unreliable totals."""
     import cv2
     calibration = valid_calibration(um_per_pixel)
@@ -107,7 +107,16 @@ def measure_final_masks(records, um_per_pixel, *, geometries=None, progress_call
         if mask is None or not mask.any():
             continue
         mask = mask > 0
-        row, geometry = measure_mask(mask, record, calibration)
+        diagnostics = {} if body_masks_dir is not None else None
+        row, geometry = measure_mask(mask, record, calibration, diagnostics=diagnostics)
+        if body_masks_dir is not None:
+            body_masks_dir.mkdir(parents=True, exist_ok=True)
+            final_path = body_masks_dir / f"det{record['detection_id']:05d}_body.png"
+            if final_path.exists():
+                raise FileExistsError("Refusing to overwrite a saved final body mask")
+            if not cv2.imwrite(str(final_path), diagnostics['body_mask'].astype('uint8') * 255):
+                raise OSError("Could not save final body mask")
+            geometry['final_body_mask_path'] = str(final_path)
         measurements.append(row)
         if geometries is not None:
             geometries.append(geometry)
@@ -122,8 +131,9 @@ def _write_measurements(job, records, contours, overlay_path, detection_job_id, 
     output = settings.outputs_dir / job.id
     output.mkdir(parents=True, exist_ok=True)
     geometries = []
-    measurements, volume_summary = measure_final_masks(records, job.params.get("um_per_pixel"), geometries=geometries,
-                                                     progress_callback=progress_callback)
+    measurements, volume_summary = measure_final_masks(
+        records, job.params.get("um_per_pixel"), geometries=geometries,
+        progress_callback=progress_callback, body_masks_dir=output / "body_masks")
     image = Path(job.params["image_path"])
     csv_path = output / f"{image.stem}_exp03_measurements.csv"
     excel_path = csv_path.with_suffix(".xlsx")
@@ -143,16 +153,20 @@ def _write_measurements(job, records, contours, overlay_path, detection_job_id, 
         pd.DataFrame([volume_summary]).to_excel(writer, sheet_name="Volume summary", index=False)
         pd.DataFrame([{"model": MODEL_NAME, "checkpoint_sha256": EXP03_SHA256,
                        "calibration_um_per_px": job.params.get("um_per_pixel"),
-                        "measurement_method": METHOD, "volume_method": FORMULA,
+                        "measurement_method": METHOD, "volume_method": FORMULA, "body_mask_rule": BODY_MASK_RULE,
                         "summary_policy": "Only measurement_reliable and calibrated rows enter totals; candidates remain diagnostic",
                         "width_definition": "Local perpendicular body cross-sections; median is a descriptive width only"}]).to_excel(writer, sheet_name="Method", index=False)
         sections_frame.to_excel(writer, sheet_name="Local widths", index=False)
     records_path = output / "exp03_mask_records.json"
+    final_paths = {g['detection_id']: g['final_body_mask_path'] for g in geometries}
+    records = [{**r, **({'final_body_mask_path': final_paths[r['detection_id']]}
+                        if r['detection_id'] in final_paths else {})} for r in records]
     records_path.write_text(json.dumps(records, allow_nan=False))
     contour_path = output / "exp03_contours.json"
     # Full section data are in CSV/Excel; keep the viewer geometry compact.
     viewer_geometries = [{**g, "cross_sections": g["cross_sections"][::max(1, len(g["cross_sections"]) // 24)]} for g in geometries]
     contour_path.write_text(json.dumps({"image_id": job.params["image_id"], "measurement_method": METHOD,
+                                       "body_mask_rule": BODY_MASK_RULE,
                                        "coordinate_system": "global_image_pixels", "organisms": viewer_geometries}, allow_nan=False))
     target_overlay = output / "exp03_overlay.jpg"
     # The overview shows reliability and the curved path, never a fitted ellipse.
@@ -170,7 +184,7 @@ def _write_measurements(job, records, contours, overlay_path, detection_job_id, 
     elif Path(overlay_path).resolve() != target_overlay.resolve():
         shutil.copy2(overlay_path, target_overlay)
     return {"model_name": MODEL_NAME, "experimental": False, "checkpoint_sha256": EXP03_SHA256,
-            "measurement_method": METHOD, "method": METHOD, "local_widths_path": str(widths_path),
+            "measurement_method": METHOD, "method": METHOD, "body_mask_rule": BODY_MASK_RULE, "local_widths_path": str(widths_path),
             "image_id": job.params["image_id"], "image_path": str(image), "image_stem": image.stem,
             "num_organisms": len(measurements), "csv_path": str(csv_path), "excel_path": str(excel_path),
             "overlay_path": str(target_overlay), "trunk_overlay_path": str(target_overlay),

@@ -9,6 +9,7 @@ from scripts.experimental_centerline import Config, analyze
 
 METHOD = "centerline_circular_sections_v2"
 FORMULA = "V = sum(pi * (local_width_i / 2)^2 * delta_length_i)"
+BODY_MASK_RULE = "whole_original_centerline_component_v1"
 WARNING_TEXT = {
     "CROP_EDGE_CONTACT": "Maska dodiruje rub cropa",
     "MULTIPLE_COMPONENTS": "Maska ima odvojene komponente",
@@ -29,12 +30,15 @@ WARNING_TEXT = {
     "BRANCH_TERRITORY_CUT_AMBIGUOUS": "Nejasno odvajanje područja grana",
     "SUBSTANTIAL_BRANCH_TERRITORY_REMOVAL": "Uklonjen velik dio područja grana",
     "ANALYSIS_FAILED": "Mjerenje maske nije uspjelo",
+    "FINAL_BODY_COMPONENT_AMBIGUOUS": "Glavna linija ne određuje jednu izvornu povezanu komponentu",
 }
 
 
-def measure_mask(mask, record, calibration):
+def measure_mask(mask, record, calibration, *, diagnostics=None):
     """Return current-method row and global-coordinate diagnostic geometry."""
     result = analyze(mask, calibration, Config())
+    if diagnostics is not None:
+        diagnostics.update(result)
     codes = result["warnings"]
     finite = result["length_px"] is not None and result["volume_px3"] is not None and result["length_px"] > 0 and result["volume_px3"] > 0
     reliable = not result["geometry_unreliable"] and finite
@@ -51,7 +55,7 @@ def measure_mask(mask, record, calibration):
         "length_px": result["length_px"], "length_mm": result["length_mm"],
         "width_px": width, "width_mm": width * scale if width is not None and scale is not None else None,
         "width_min_px": result.get("width_min_px"), "width_max_px": result.get("width_max_px"),
-        "width_definition": "median local width perpendicular to cleaned body centerline",
+        "width_definition": "median local width to the boundary of the whole original centerline component",
         "volume_px3": result["volume_px3"], "volume_mm3": result["volume_mm3"],
         "volume_unit": "mm³" if result["volume_mm3"] is not None else "nije dostupan bez kalibracije" if calibration is None else "nije dostupan: nepouzdana putanja ili presjeci",
         "measurement_reliable": bool(reliable), "volume_included": bool(included),
@@ -65,7 +69,7 @@ def measure_mask(mask, record, calibration):
         "centroid_x_px": float(cx.mean() + x), "centroid_y_px": float(cy.mean() + y),
         "model_name": "exp03_no_os", "local_section_count": len(result["cross_sections"]),
     }
-    paths, _ = cv2.findContours(body.astype(np.uint8), cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    paths, _ = cv2.findContours(body.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     def global_point(point):
         return [float(point[0] + x), float(point[1] + y)]
     sections = []
@@ -80,6 +84,7 @@ def measure_mask(mask, record, calibration):
                          "left": global_point(s["left_xy"]) if s["left_xy"] is not None else None,
                          "right": global_point(s["right_xy"]) if s["right_xy"] is not None else None})
     geometry = {"detection_id": record["detection_id"], "bbox": record["crop_box"],
+                "body_mask_rule": BODY_MASK_RULE,
                 "contours": [[global_point(p) for p in c[:, 0, :]] for c in paths if len(c) >= 3],
                 "centerline": [global_point(p) for p in result["centerline_xy"]],
                 "measurement_reliable": bool(reliable), "warning": row["warning"],

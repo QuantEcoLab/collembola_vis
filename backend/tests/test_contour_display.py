@@ -57,3 +57,23 @@ def test_display_uses_original_photo_and_external_mask_boundary_without_changing
         assert decoded.shape == image.shape
         assert decoded[40, 40].max() < 10
     assert {p: seal(p) for p in files} == before
+
+
+def test_new_overview_uses_final_component_instead_of_disconnected_raw_fragments(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, 'outputs_dir', tmp_path)
+    photo = tmp_path / 'photo.png'
+    cv2.imwrite(str(photo), np.zeros((70, 70, 3), np.uint8))
+    raw = np.zeros((70, 70), np.uint8)
+    raw[20:50, 20:50] = 255
+    raw[5:10, 5:10] = 255
+    final = raw.copy()
+    final[5:10, 5:10] = 0
+    for name, mask in [('raw.png', raw), ('final.png', final)]:
+        cv2.imwrite(str(tmp_path / name), mask)
+    records = tmp_path / 'records.json'
+    records.write_text(json.dumps([{'mask_path': str(tmp_path / 'raw.png'),
+        'final_body_mask_path': str(tmp_path / 'final.png'), 'crop_box': [0, 0, 70, 70],
+        'kept_after_dedup': True, 'has_mask': True}]))
+    image = draw_outer_contours({'image_path': str(photo), 'mask_records_path': str(records)})
+    assert image[20, 30].any()
+    assert not image[5:10, 5:10].any()
